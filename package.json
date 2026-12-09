@@ -7,12 +7,16 @@
     "build": "npm run check",
     "build:wasm": "node scripts/build-wasm.mjs",
     "test:browser": "playwright test",
-    "dev": "node scripts/serve.mjs"
+    "dev": "node scripts/serve.mjs",
+    "start:server": "node server/server.mjs"
   },
   "engines": {
     "node": "24.x"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
   }
 }

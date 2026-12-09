@@ -355,6 +355,7 @@ small, .eyebrow {
 #overlay {
   display: grid;
   place-items: center;
+  align-items: safe center;
   background: rgba(3, 12, 19, 0.48);
   padding: 24px;
   padding-top: max(24px, var(--safe-top));
@@ -445,6 +446,11 @@ h1 span {
   color: var(--teal);
 }
 
+#car-options .car-option:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
 .primary {
   display: block;
   background: var(--teal);
@@ -493,6 +499,188 @@ h1 span {
   font-size: 10px;
   color: #bed2d5;
   margin: 17px 0 0;
+}
+
+#online {
+  border-top: 1px solid #38505a;
+  padding-top: 14px;
+  margin-top: 12px;
+}
+
+.online-heading, .room-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.online-heading {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.online-heading h2, .race-roster h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+#online-room, #online-status {
+  margin: 0;
+  color: #bed2d5;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+#room-code {
+  color: var(--teal);
+  font-family: monospace;
+  letter-spacing: .12em;
+  user-select: all;
+}
+
+#online-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 8rem) auto auto;
+  align-items: end;
+  gap: 8px;
+}
+
+#online-form label {
+  display: grid;
+  gap: 5px;
+  color: #bed2d5;
+  font-size: 12px;
+}
+
+#online input, #online button {
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid #46616a;
+  background: #1b303c;
+  color: var(--ice);
+}
+
+#online input {
+  width: 100%;
+  font: inherit;
+  font-size: 16px;
+}
+
+#online input:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+#online button {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#online button:hover:not(:disabled) {
+  border-color: var(--teal);
+}
+
+#online #start-room {
+  background: var(--teal);
+  color: #10272b;
+}
+
+#online-status:not(:empty) {
+  margin-top: 8px;
+}
+
+.online-roster ul, ul.online-roster {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+}
+
+.online-roster li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid #38505a;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.online-roster li span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.online-roster li span:last-child {
+  flex-shrink: 0;
+  color: #bed2d5;
+  font-variant-numeric: tabular-nums;
+}
+
+#lobby-players, #result-players {
+  max-height: 9rem;
+  overflow: auto;
+  margin-bottom: 8px;
+}
+
+.race-roster {
+  position: absolute;
+  top: calc(max(24px, var(--safe-top)) + 78px);
+  left: max(24px, var(--safe-left));
+  width: 220px;
+  max-height: 28vh;
+  overflow: auto;
+  pointer-events: auto;
+  padding: 8px 10px;
+  background: #12222d;
+}
+
+@media (max-width: 1000px) {
+  .race-roster {
+    top: calc(max(16px, var(--safe-top)) + 59px);
+    left: max(16px, var(--safe-left));
+    width: 175px;
+  }
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .race-roster {
+    top: calc(max(10px, var(--safe-top)) + 44px);
+    left: max(12px, var(--safe-left));
+    width: 158px;
+  }
+}
+
+@media (max-width: 540px) {
+  #online-form {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  }
+}
+
+@media (max-height: 540px) {
+  #online {
+    margin-top: 5px;
+    padding-top: 6px;
+  }
+
+  .online-heading {
+    margin-bottom: 5px;
+  }
+
+  .race-roster {
+    top: calc(max(6px, var(--safe-top)) + 36px);
+    left: max(10px, var(--safe-left));
+    max-height: 24vh;
+  }
+}
+
+@media (pointer: coarse) {
+  #online input, #online button {
+    min-height: 44px;
+  }
 }
 
 .compact {

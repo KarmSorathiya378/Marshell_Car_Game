@@ -17,7 +17,7 @@ mkdirSync(path.join(root, 'VelocityX_Web/wasm'), { recursive: true });
 const result = spawnSync(compiler, [
   'web-src/race.cpp', '-std=c++17', '-O3', '-Wall', '-Wextra', '-Werror', '--no-entry', '-sSTANDALONE_WASM=1',
   '-sFILESYSTEM=0', '-sSUPPORT_LONGJMP=0', '-sINITIAL_MEMORY=131072', '-sSTACK_SIZE=32768',
-  '-sEXPORTED_FUNCTIONS=["_vx_reset","_vx_start","_vx_select","_vx_recover","_vx_update","_vx_state","_vx_verify"]',
+  '-sEXPORTED_FUNCTIONS=["_vx_reset","_vx_start","_vx_select","_vx_select_track","_vx_track_name","_vx_recover","_vx_update","_vx_state","_vx_verify"]',
   '-o', 'VelocityX_Web/wasm/velocityx.wasm'
 ], { cwd: root, stdio: 'inherit', shell });
 if (result.error) console.error('Install Emscripten 6.0.12 and activate it first.', result.error.message);

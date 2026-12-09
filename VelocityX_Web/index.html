@@ -9,6 +9,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23101e24'/%3E%3Cpath d='M12 16l14 32h12l14-32H39l-7 19-7-19z' fill='%237ae3d2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./style.css">
   <script src="./vendor/three.r128.min.js" defer></script>
+  <script src="./audio-engine.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -19,6 +20,10 @@
       <div><small>LAP</small><b id="lap">1 <em>/ 3</em></b></div>
       <div><small>CURRENT</small><b id="current-time">—:—.---</b></div>
       <div class="best"><small>BEST</small><b id="best-time">—:—.---</b></div>
+    </section>
+    <section id="race-roster" class="online-roster race-roster" hidden aria-labelledby="race-roster-title">
+      <h2 id="race-roster-title">Online drivers</h2>
+      <ul id="race-players" aria-live="polite"></ul>
     </section>
     <div id="notice" role="status"></div>
     <section class="map glass"><small>TRACK POSITION</small><canvas id="minimap" width="420" height="250" aria-label="Car position and next checkpoint"></canvas><span id="checkpoint">CHECKPOINT 01 / 16</span></section>
@@ -45,17 +50,38 @@
       </div>
       <button id="drive-button" class="primary" disabled>LOADING ENGINE…</button>
       <p id="load-status" role="status">Loading WebAssembly driving engine…</p>
+      <section id="online" aria-labelledby="online-title">
+        <div class="online-heading">
+          <h2 id="online-title">Online</h2>
+          <p id="online-room" hidden>Room <strong id="room-code"></strong></p>
+        </div>
+        <form id="online-form" aria-describedby="online-status">
+          <label>Player name<input id="player-name" maxlength="24" autocomplete="nickname" required></label>
+          <label>Room code<input id="join-code" maxlength="5" pattern="[A-Za-z0-9]{5}" autocapitalize="characters" autocomplete="off" spellcheck="false" required></label>
+          <button id="create-room" type="submit" formnovalidate disabled>Create room</button>
+          <button id="join-room" type="submit" disabled>Join room</button>
+        </form>
+        <div id="room-lobby" hidden>
+          <ul id="lobby-players" class="online-roster" aria-label="Room drivers" aria-live="polite"></ul>
+          <div class="room-actions">
+            <button id="start-room" type="button" hidden>Start race</button>
+            <button id="leave-room" type="button">Leave room</button>
+          </div>
+        </div>
+        <p id="online-status" role="status"></p>
+      </section>
       <p class="menu-help">Follow all 16 checkpoints in order. Your best lap stays on this device.</p>
       <p class="menu-controls">ENTER &nbsp; Start &nbsp; · &nbsp; WASD &nbsp; Drive &nbsp; · &nbsp; SHIFT &nbsp; Boost</p>
       <noscript><p>Enable JavaScript to play this game.</p></noscript>
     </section>
     <section id="pause-menu" class="panel compact" hidden aria-labelledby="pause-title">
-      <div class="eyebrow">VELOCITY / X</div><h2 id="pause-title">TAKE A BREATHER.</h2><p>Your race is paused.</p>
+      <div class="eyebrow">VELOCITY / X</div><h2 id="pause-title">TAKE A BREATHER.</h2><p id="pause-status">Your race is paused.</p>
       <button id="resume-button" class="primary">RESUME RACE</button><button id="restart-button" class="secondary">RESTART SESSION</button><button id="menu-button" class="secondary">CAR SELECTION</button>
     </section>
     <section id="results" class="panel compact" hidden aria-labelledby="results-title">
       <div class="eyebrow">SUNRIDGE / THREE LAPS COMPLETE</div><h2 id="results-title">SESSION COMPLETE.</h2>
       <dl><div><dt>TOTAL TIME</dt><dd id="result-time"></dd></div><div><dt>BEST LAP</dt><dd id="result-best"></dd></div></dl>
+      <ul id="result-players" class="online-roster" hidden aria-label="Online race results" aria-live="polite"></ul>
       <button id="again-button" class="primary">RACE AGAIN</button><button id="results-menu-button" class="secondary">CAR SELECTION</button>
     </section>
   </div>
