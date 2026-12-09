@@ -10,12 +10,17 @@
   <link rel="stylesheet" href="./style.css">
   <script src="./vendor/three.r128.min.js" defer></script>
   <script src="./audio-engine.js" defer></script>
+  <!-- Fetch the CDN script only when a player enters an online room. -->
+  <template id="supabase-sdk">
+    <script src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'></script>
+  </template>
+  <script src='supabase-config.js' defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
   <main id="game" aria-label="Sunridge racing game"></main>
   <div id="hud" aria-label="Race dashboard">
-    <header class="brand glass"><strong>VELOCITY <span>/ X</span></strong><small>SUNRIDGE / CIRCUIT 01</small></header>
+    <header class="brand glass"><strong>VELOCITY <span>/ X</span></strong><small id="hud-circuit">SUNRIDGE / CIRCUIT 01</small></header>
     <section class="timing glass" aria-label="Lap timing">
       <div><small>LAP</small><b id="lap">1 <em>/ 3</em></b></div>
       <div><small>CURRENT</small><b id="current-time">—:—.---</b></div>
@@ -62,6 +67,13 @@
           <button id="join-room" type="submit" disabled>Join room</button>
         </form>
         <div id="room-lobby" hidden>
+          <label id="room-track-label" hidden>Circuit
+            <select id="room-track">
+              <option value="0">Sunridge</option>
+              <option value="1">Juniper Basin</option>
+              <option value="2">Copper Crest</option>
+            </select>
+          </label>
           <ul id="lobby-players" class="online-roster" aria-label="Room drivers" aria-live="polite"></ul>
           <div class="room-actions">
             <button id="start-room" type="button" hidden>Start race</button>
@@ -79,7 +91,7 @@
       <button id="resume-button" class="primary">RESUME RACE</button><button id="restart-button" class="secondary">RESTART SESSION</button><button id="menu-button" class="secondary">CAR SELECTION</button>
     </section>
     <section id="results" class="panel compact" hidden aria-labelledby="results-title">
-      <div class="eyebrow">SUNRIDGE / THREE LAPS COMPLETE</div><h2 id="results-title">SESSION COMPLETE.</h2>
+      <div class="eyebrow" id="result-circuit">SUNRIDGE / THREE LAPS COMPLETE</div><h2 id="results-title">SESSION COMPLETE.</h2>
       <dl><div><dt>TOTAL TIME</dt><dd id="result-time"></dd></div><div><dt>BEST LAP</dt><dd id="result-best"></dd></div></dl>
       <ul id="result-players" class="online-roster" hidden aria-label="Online race results" aria-live="polite"></ul>
       <button id="again-button" class="primary">RACE AGAIN</button><button id="results-menu-button" class="secondary">CAR SELECTION</button>

@@ -39,3 +39,6 @@ $RECYCLE.BIN/
 node_modules/
 test-results/
 playwright-report/
+
+# Generated Vercel build configuration
+VelocityX_Web/supabase-config.js

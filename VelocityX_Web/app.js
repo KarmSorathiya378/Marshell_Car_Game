@@ -5,6 +5,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const names = ['APEX GT', 'VELOCE R', 'TITAN X'];
+  const circuitNames = ['Sunridge', 'Juniper Basin', 'Copper Crest'];
   const keys = new Set();
   let api, memory, scene, camera, renderer, car, sun, sky, bodyMaterial, carContact, checkpointMarker;
   let ready = false, paused = false, panel = 'main-menu', cameraMode = 0, quality = 1, renderDirty = true;
@@ -12,7 +13,8 @@
   let lastCountdownBeep = 0, nearMissPending = false;
   let state, snapCamera = true, gamepadPrevious = [], transient = '', transientUntil = 0;
   const wheels = [];
-  const bestKey = 'velocityx.sunridge.best.v1';
+  const bestKeys = ['sunridge', 'juniper-basin', 'copper-crest'].map(name => `velocityx.${name}.best.v1`);
+  let circuit, ridgeGeometry;
   const palette = {
     Asphalt: [[.57,.60,.64],.94,0], Sand: [[.76,.64,.49],.98,0], Rock: [[.34,.23,.155],.91,0],
     White: [[.67,.65,.58],.8,0], Red: [[.48,.04,.025],.76,0], Concrete: [[.31,.29,.26],.94,0],
@@ -29,14 +31,41 @@
   const worldMeshes = [], performanceMaterials = new Map();
   const sunDirection = [-80,140,-90];
   const sceneryBatches = [];
-  const point = a => new THREE.Vector3(400 * Math.cos(a), 0, 240 * Math.sin(a));
-  const tangent = a => new THREE.Vector3(-400 * Math.sin(a), 0, 240 * Math.cos(a)).normalize();
+  function point(a) {
+    const radius = 1 + circuit.amplitude * Math.cos(circuit.frequency * a);
+    return new THREE.Vector3(circuit.xRadius * Math.cos(a), 0, circuit.zRadius * Math.sin(a)).multiplyScalar(radius);
+  }
+  const tangent = a => point(a + .0001).sub(point(a - .0001)).normalize();
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
   function readState() {
     const s = new Float32Array(memory.buffer, api.vx_state(), 24);
     return { x:s[0], y:s[1], yaw:s[2], speed:s[3], steering:s[4], boost:s[5], raceTime:s[6],
       lapTime:s[7], bestLap:s[8], lastLap:s[9], countdown:s[10], noticeTime:s[11], lap:s[12],
       nextGate:s[13], carType:s[14], started:!!s[15], finished:!!s[16], offroad:!!s[17], boosting:!!s[18], notice:s[21] };
+  }
+  function readCircuit() {
+    const [id, gates, xRadius, zRadius, barrier, offroad, , amplitude, frequency] =
+      new Float32Array(memory.buffer, api.vx_state(), 33).subarray(24);
+    return {id, gates, xRadius:xRadius / 100, zRadius:zRadius / 100, barrier:barrier / 100,
+      offroad:offroad / 100, amplitude, frequency};
+  }
+  function readBest(track) {
+    try { return Number(localStorage.getItem(bestKeys[track])) || 0; }
+    catch { return 0; }
+  }
+  function selectCircuit(track) {
+    if (track === circuit.id || state.started) return;
+    api.vx_select_track(track);
+    api.vx_reset(state.carType, readBest(track));
+    state = readState();
+    circuit = readCircuit();
+    persistedBest = state.bestLap;
+    rebuildWorld();
+    const label = circuitNames[track].toUpperCase();
+    $('hud-circuit').textContent = `${label} / CIRCUIT 0${track + 1}`;
+    $('result-circuit').textContent = `${label} / THREE LAPS COMPLETE`;
+    renderer.domElement.setAttribute('aria-label', `3D view of ${circuitNames[track]} circuit`);
+    snapCamera = renderDirty = true;
   }
   function formatTime(seconds) {
     if (!(seconds > 0)) return '—:—.---';
@@ -66,6 +95,7 @@
   function start() {
     if (!ready || (state.started && !state.finished) || Net.racing) return;
     Net.leave();
+    selectCircuit(0);
     startRace();
   }
   function setPaused(value) {
@@ -81,6 +111,7 @@
     Net.leave();
     clearInput(); paused = false;
     api.vx_reset(state.carType, state.bestLap); state = readState(); snapCamera = true;
+    selectCircuit(0);
     showPanel('main-menu');
     try { audio?.setState('menu'); } catch { /* Audio is optional. */ }
     if (!toMenu) start();
@@ -249,24 +280,28 @@
   }
 
   const Net = (() => {
-    const url = window.VX_WS_URL || 'ws://127.0.0.1:3000';
-    const snapshotsEvery = 75;
+    const capacity = 5, snapshotsEvery = 75;
     const players = new Map(), finishers = new Map(), remoteCars = new Map();
-    let socket, room, entry, retryTimer, replyTimer, snapshotTimer;
-    let retryDelay = 500, creating = false, starting = false, racing = false;
+    const roomCodePattern = /^[A-Z0-9]{5}$/;
+    let client, sdk, session, snapshotTimer, racing = false;
+    let cleanup = Promise.resolve();
 
     function renderRoom() {
-      const waiting = !!entry;
-      const host = !!room && room.playerId === room.hostId;
+      const room = session?.joined ? session : null;
+      const waiting = !!session && !room;
+      const host = room && room.profile.id === room.hostId;
       $('online-form').hidden = !!room;
       $('room-lobby').hidden = !room && !waiting;
       $('online-room').hidden = !room;
-      $('room-code').textContent = room?.roomCode || '';
+      $('room-code').textContent = room?.code || '';
+      $('room-track-label').hidden = !room || racing;
+      $('room-track').value = room?.track ?? 0;
+      $('room-track').disabled = !host || room.busy;
       $('start-room').hidden = !host || racing;
-      $('start-room').disabled = starting;
+      $('start-room').disabled = !host || room.busy;
       $('create-room').disabled = $('join-room').disabled = !ready || waiting;
       $('leave-room').textContent = waiting ? 'Cancel' : 'Leave room';
-      document.querySelectorAll('[data-car]').forEach(button => { button.disabled = !!room || waiting; });
+      document.querySelectorAll('[data-car]').forEach(button => { button.disabled = !!session; });
       $('race-roster').hidden = !racing;
       $('result-players').hidden = !racing;
       $('pause-status').textContent = racing ? 'Your online race is still running.' : 'Your race is paused.';
@@ -276,10 +311,11 @@
         const row = document.createElement('li');
         const name = document.createElement('span'), status = document.createElement('span');
         const finish = finishers.get(player.id);
-        name.textContent = player.name + (player.id === room?.playerId ? ' (you)' : '');
+        name.textContent = player.name + (player.id === room?.profile.id ? ' (you)' : '');
         name.title = name.textContent;
-        const tags = player.id === room?.hostId ? ['Host'] : [];
-        tags.push(finish ? `Finished ${formatTime(finish.raceTime)}` : player.ready ? 'Ready' : 'Waiting');
+        const tags = [names[player.car]];
+        if (player.id === room?.hostId) tags.push('Host');
+        tags.push(finish ? 'Finished ' + formatTime(finish.raceTime) : 'Ready');
         status.textContent = tags.join(' · ');
         row.append(name, status);
         return row;
@@ -300,112 +336,190 @@
       renderDirty = true;
     }
 
-    function clearRoom() {
-      clearInterval(snapshotTimer);
-      room = null;
-      racing = starting = false;
-      players.clear();
-      finishers.clear();
-      for (const id of remoteCars.keys()) removeCar(id);
-    }
-
     function status(message) { $('online-status').textContent = message; }
 
-    function send(type, fields = {}) {
-      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-      socket.send(JSON.stringify({type, ...fields}));
-      return true;
+    function send(room, type, fields = {}) {
+      return room.channel.send({
+        type:'broadcast', event:type, payload:{type, playerId:room.profile.id, ...fields}
+      }).catch(() => 'error');
     }
 
     function leave(message = '') {
-      if (!room && !entry && !socket && !retryTimer) return;
-      clearTimeout(retryTimer);
-      clearTimeout(replyTimer);
-      retryTimer = entry = null;
-      retryDelay = 500;
-      creating = false;
-      if (socket) send('leave_room');
-      const closing = socket;
-      socket = null;
-      closing?.close();
-      clearRoom();
+      const room = session;
+      if (!room) return;
+      session = null;
+      clearTimeout(room.joinTimer);
+      clearInterval(snapshotTimer);
+      racing = false;
+      players.clear();
+      finishers.clear();
+      for (const id of remoteCars.keys()) removeCar(id);
+      if (room.channel) {
+        cleanup = (async () => {
+          try {
+            if (room.subscribed && room.tracking) await room.channel.untrack();
+          } finally {
+            await client.removeChannel(room.channel);
+          }
+        })().catch(() => {});
+      }
+      if (ready && !state.started) selectCircuit(0);
       renderRoom();
       status(message);
     }
 
-    function retry(message) {
-      status(`${message} Reconnecting automatically.`);
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        connect();
-      }, retryDelay);
-      retryDelay = Math.min(retryDelay * 2, 8000);
+    function connectionFailed(room, message = 'Online connection failed. Solo racing is available.') {
+      if (session !== room) return;
+      const wasRacing = racing;
+      room.subscribed = false;
+      leave(message);
+      if (wasRacing && !state.finished) notify('CONNECTION LOST / CONTINUING OFFLINE');
     }
 
-    function sendEntry() {
-      if (!entry || !send(entry.type, entry.fields)) return;
-      creating = entry.type === 'create_room';
-      status(creating ? 'Creating room…' : 'Joining room…');
-      replyTimer = setTimeout(() => socket?.close(), 5000);
+    function validTrack(track) {
+      return Number.isInteger(track) && track >= 0 && track < circuitNames.length;
     }
 
-    function connect() {
-      let connection;
-      try { connection = new WebSocket(url); }
-      catch { leave('Online connection is unavailable. You can still start a solo race.'); return; }
-      socket = connection;
-      const connectTimeout = setTimeout(() => connection.close(), 5000);
-      connection.addEventListener('open', () => {
-        if (socket !== connection) return;
-        clearTimeout(connectTimeout);
-        if (entry) sendEntry();
-        else {
-          retryDelay = 500;
-          status('Online connection restored. Create or join a room.');
+    function applyRoomTrack(room, {track, revision}) {
+      if (!validTrack(track) || !Number.isSafeInteger(revision) || revision < room.revision) return;
+      room.track = track;
+      room.revision = revision;
+      if (room.joined && !racing) selectCircuit(track);
+    }
+
+    async function trackPresence(room, fields) {
+      const profile = {...room.profile, ...fields};
+      try {
+        if (await room.channel.track(profile) !== 'ok') return false;
+        if (session !== room) return false;
+        room.profile = profile;
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function syncPresence(room) {
+      if (session !== room || !room.subscribed) return;
+      const roster = new Map();
+      for (const [id, entries] of Object.entries(room.channel.presenceState())) {
+        const player = entries.at(-1);
+        if (player?.id === id && typeof player.name === 'string' &&
+            Number.isInteger(player.car) && names[player.car] &&
+            Number.isSafeInteger(player.order) && validTrack(player.track) && Number.isSafeInteger(player.revision)) {
+          roster.set(id, player);
         }
-      });
-      connection.addEventListener('message', event => {
-        if (socket !== connection || typeof event.data !== 'string') return;
-        let message;
-        try { message = JSON.parse(event.data); } catch { return; }
-        if (message && typeof message.type === 'string') handle(message);
-      });
-      connection.addEventListener('close', () => {
-        clearTimeout(connectTimeout);
-        if (socket !== connection) return;
-        socket = null;
-        clearTimeout(replyTimer);
-        const wasRacing = racing;
-        if (room && !racing && !starting) {
-          entry = {type:'join_room', fields:{roomCode:room.roomCode, ...room.driver}};
-        } else if (room || creating) {
-          // A lost reply can leave a create or start with an unknown outcome.
-          entry = null;
-        }
-        creating = false;
-        clearRoom();
-        renderRoom();
-        if (wasRacing && !state.finished) notify('CONNECTION LOST / CONTINUING OFFLINE');
-        retry('Online connection lost. Solo racing is available.');
-      });
-    }
+      }
+      // Concurrent joins share a slot number. The ID gives all clients the same tiebreaker.
+      const ordered = [...roster.values()].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+      const admitted = ordered.slice(0, capacity);
+      const host = admitted[0];
+      const inProgress = admitted.some(player => player.racing);
+      if (!room.tracking) {
+        if (room.creating && host) return leave('Room code already in use. Create another room.');
+        if (!room.creating && !host) return leave('Room not found.');
+        if (inProgress) return leave('This race is already in progress.');
+        if (admitted.length === capacity) return leave('Room is full.');
+        if (host) applyRoomTrack(room, host);
+        room.tracking = true;
+        trackPresence(room, {
+          order:(admitted.at(-1)?.order ?? 0) + 1, track:room.track, revision:room.revision, racing:false
+        }).then(ok => {
+          if (!ok && session === room) leave('Could not join the online roster.');
+        });
+        return;
+      }
 
-    function setPlayers(roster) {
-      if (!Array.isArray(roster)) return;
+      const playerId = room.profile.id;
+      if (!roster.has(playerId)) return;
+      if (!admitted.some(player => player.id === playerId)) return leave('Room is full.');
+      if (inProgress && !room.joined) return leave('This race is already in progress.');
+
+      // Presence sync supplies the roster for joins and leaves, including closed tabs.
+      const membershipChanged = admitted.length !== players.size || admitted.some(player => !players.has(player.id));
+      const hostChanged = room.hostId !== host.id;
+      room.hostId = host.id;
+      for (const player of admitted) {
+        if (player.revision > room.revision || player.id === room.hostId) applyRoomTrack(room, player);
+      }
       players.clear();
-      for (const player of roster) if (player?.id != null) players.set(player.id, player);
-      if (!players.has(room.hostId) && players.size) room.hostId = players.keys().next().value;
+      for (const player of admitted) players.set(player.id, player);
       for (const id of remoteCars.keys()) if (!players.has(id)) removeCar(id);
+      if (!room.joined) {
+        clearTimeout(room.joinTimer);
+        room.joined = true;
+        selectCircuit(room.track);
+        $('online-room').scrollIntoView({block:'nearest'});
+      }
+      const isHost = playerId === room.hostId;
+      if (hostChanged && isHost && (host.revision < room.revision || racing && !host.racing)) {
+        trackPresence(room, {track:room.track, revision:room.revision, racing});
+      }
+      if (membershipChanged && isHost) {
+        send(room, 'room_state', {players:admitted, track:room.track, revision:room.revision});
+      }
+      if (hostChanged && !racing) status(isHost ? 'Share the room code with your drivers.' : 'Waiting for the host to start.');
+      renderRoom();
+    }
+
+    function loadSdk() {
+      if (window.supabase?.createClient) return Promise.resolve();
+      sdk ??= new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = $('supabase-sdk').content.querySelector('script').getAttribute('src');
+        script.onload = resolve;
+        script.onerror = () => {
+          script.remove();
+          reject(new Error('Supabase client could not load.'));
+        };
+        document.head.append(script);
+      }).catch(error => {
+        sdk = null;
+        throw error;
+      });
+      return sdk;
+    }
+
+    async function connect(room) {
+      await cleanup;
+      if (session !== room) return;
+      try {
+        const config = window.VX_SUPABASE;
+        if (!config?.url || !config.anonKey) return leave('Online multiplayer is not configured.');
+        room.joinTimer = setTimeout(() => connectionFailed(room, 'Online room connection timed out.'), 10000);
+        await loadSdk();
+        if (session !== room) return;
+        client ??= window.supabase.createClient(config.url, config.anonKey, {
+          auth:{persistSession:false, autoRefreshToken:false, detectSessionInUrl:false},
+          realtime:{params:{eventsPerSecond:20}}
+        });
+        const channel = room.channel = client.channel('room:' + room.code, {
+          config:{broadcast:{ack:true}, presence:{key:room.profile.id}}
+        });
+        channel.on('presence', {event:'sync'}, () => syncPresence(room));
+        for (const event of ['room_state', 'track_select', 'game_start', 'update_player', 'race_finished']) {
+          channel.on('broadcast', {event}, ({payload}) => {
+            if (session === room && payload?.type === event) handle(room, payload);
+          });
+        }
+        channel.subscribe(result => {
+          if (session !== room) return;
+          if (result === 'SUBSCRIBED') room.subscribed = true;
+          else connectionFailed(room);
+        });
+      } catch {
+        connectionFailed(room);
+      }
     }
 
     function snapshot(message) {
-      const {playerId, x, y, yaw} = message;
-      if (playerId === room.playerId || !players.has(playerId) || ![x,y,yaw].every(Number.isFinite)) return;
+      const {playerId, x, z:y, heading:yaw} = message;
+      if (playerId === session.profile.id || !players.has(playerId) || ![x,y,yaw].every(Number.isFinite)) return;
       let remote = remoteCars.get(playerId);
       if (!remote) {
         const mesh = car.clone();
         const paint = bodyMaterial.clone();
-        const carType = players.get(playerId).carType;
+        const carType = players.get(playerId).car;
         paint.color.setRGB(...palette[['Paint','Red','White'][carType] || 'Paint'][0]);
         mesh.traverse(part => { if (part.material === bodyMaterial) part.material = paint; });
         mesh.name = `remote-car-${playerId}`;
@@ -428,61 +542,33 @@
       renderDirty = true;
     }
 
-    function handle(message) {
-      if (message.type === 'room_error' && (entry || room)) {
-        const wasRacing = racing;
-        leave(`${message.message || 'Room unavailable.'} Solo racing is available.`);
-        if (wasRacing && !state.finished) notify('ONLINE ROOM CLOSED / CONTINUING OFFLINE');
-        return;
-      }
-      if (message.type === 'room_joined' && entry) {
-        const {roomCode, playerId, hostId} = message;
-        if (!/^[A-Z0-9]{5}$/.test(roomCode) || playerId == null || !Array.isArray(message.players)) return;
-        clearTimeout(replyTimer);
-        retryDelay = 500;
-        const {playerName, carType} = entry.fields;
-        room = {roomCode, playerId, hostId, driver:{playerName, carType}};
-        entry = null;
-        creating = false;
-        setPlayers(message.players);
-        renderRoom();
-        status(playerId === hostId ? 'Share the room code with your drivers.' : 'Waiting for the host to start.');
-        $('online-room').scrollIntoView({block:'nearest'});
-        return;
-      }
-      if (!room) return;
+    function handle(room, message) {
+      const player = players.get(message.playerId);
+      if (!room.joined || !player) return;
+      const fromHost = player.id === room.hostId;
       switch (message.type) {
         case 'room_state':
-          setPlayers(message.players);
-          if (!racing && message.countdown > 0) status('Race starting…');
-          break;
-        case 'player_joined':
-          if (message.player?.id == null) return;
-          players.set(message.player.id, message.player);
-          break;
-        case 'player_left':
-          players.delete(message.playerId);
-          removeCar(message.playerId);
+        case 'track_select':
+          if (!fromHost || racing) return;
+          applyRoomTrack(room, message);
           break;
         case 'game_start':
-          if (racing || message.countdown !== 3 || !ready || panel !== 'main-menu') return;
-          clearTimeout(replyTimer);
-          starting = false;
+          if (!fromHost || racing || !ready || panel !== 'main-menu' || !validTrack(message.track)) return;
+          selectCircuit(message.track);
           racing = true;
           lastFrame = performance.now();
           status('Race in progress.');
           startRace();
           snapshotTimer = setInterval(publish, snapshotsEvery);
+          trackPresence(room, {track:message.track, revision:room.revision, racing:true});
           break;
-        case 'player_update':
+        case 'update_player':
           if (racing) snapshot(message);
           return;
-        case 'race_finished': {
-          const player = players.get(message.playerId);
-          if (!racing || !player || !Number.isFinite(message.raceTime)) return;
+        case 'race_finished':
+          if (!racing || !Number.isFinite(message.raceTime) || message.raceTime <= 0) return;
           finishers.set(player.id, {...player, raceTime:message.raceTime});
           break;
-        }
         default: return;
       }
       renderRoom();
@@ -499,33 +585,53 @@
       });
       form.addEventListener('submit', event => {
         event.preventDefault();
-        if (!ready || room || entry) return;
+        if (!ready || session) return;
         name.value = name.value.trim();
         if (!name.reportValidity()) return;
-        const fields = {playerName:name.value, carType:state.carType};
-        const join = event.submitter === $('join-room');
-        if (join) fields.roomCode = code.value.toUpperCase();
-        entry = {type:join ? 'join_room' : 'create_room', fields};
+        const creating = event.submitter === $('create-room');
+        if (!creating && !roomCodePattern.test(code.value)) return;
+        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        const roomCode = creating
+          ? Array.from(crypto.getRandomValues(new Uint32Array(5)), n => alphabet[n % alphabet.length]).join('')
+          : code.value;
+        session = {code:roomCode, creating, profile:{id:crypto.randomUUID(), name:name.value, car:state.carType},
+          track:0, revision:0};
         startAudio('menu');
         renderRoom();
-        if (socket?.readyState === WebSocket.OPEN) sendEntry();
-        else if (!socket && !retryTimer) {
-          status('Connecting…');
-          connect();
-        }
+        status(creating ? 'Creating room…' : 'Joining room…');
+        connect(session);
       });
-      $('start-room').addEventListener('click', () => {
-        if (!room || room.playerId !== room.hostId || racing || starting) return;
-        // v1 leaves the host request unnamed. The relay answers start_game with game_start.
-        if (!send('start_game')) return;
-        starting = true;
+      $('room-track').addEventListener('change', async event => {
+        const room = session;
+        const track = Number(event.target.value);
+        if (!room?.joined || room.profile.id !== room.hostId || room.busy || racing || !validTrack(track)) return;
+        room.busy = true;
+        renderRoom();
+        const selection = {track, revision:room.revision + 1};
+        const saved = await trackPresence(room, selection);
+        if (session !== room) return;
+        if (saved) {
+          applyRoomTrack(room, selection);
+          if (await send(room, 'track_select', selection) !== 'ok' && session === room) {
+            status('Circuit saved to the room. Broadcast confirmation timed out.');
+          }
+        } else status('Could not update the room circuit. Try again.');
+        room.busy = false;
+        if (session === room) renderRoom();
+      });
+      $('start-room').addEventListener('click', async () => {
+        const room = session;
+        if (!room?.joined || room.profile.id !== room.hostId || racing || room.busy) return;
+        room.busy = true;
         renderRoom();
         status('Starting race…');
-        replyTimer = setTimeout(() => {
-          starting = false;
-          renderRoom();
-          status('No start confirmation. Try starting again.');
-        }, 5000);
+        const fields = {track:room.track, countdown:3};
+        const result = await send(room, 'game_start', fields);
+        if (session !== room) return;
+        room.busy = false;
+        if (result === 'ok') handle(room, {type:'game_start', playerId:room.profile.id, ...fields});
+        else status('Could not confirm race start. Try again.');
+        renderRoom();
       });
       $('leave-room').addEventListener('click', () => { leave(); name.focus({preventScroll:true}); });
       window.addEventListener('pagehide', () => leave());
@@ -547,14 +653,27 @@
     }
 
     function publish() {
-      if (!racing || !ready || socket?.bufferedAmount > 16384) return;
-      const {x, y, yaw, speed, steering, boosting, lap, nextGate, finished, raceTime, countdown} = readState();
+      const room = session;
+      if (!racing || !ready) return;
+      const {x, y:z, yaw:heading, speed, nextGate:index, finished, raceTime, countdown} = readState();
       if (countdown > 0) return;
-      const sent = send('update_player', {x, y, yaw, speed, steering, boosting, lap, nextGate, finished, raceTime});
-      if (sent && finished) clearInterval(snapshotTimer);
+      if (finished && !room.finishing) {
+        room.finishing = true;
+        send(room, 'update_player', {x, y:.57, z, heading, speed, index});
+        send(room, 'race_finished', {raceTime}).then(result => {
+          if (session !== room) return;
+          room.finishing = false;
+          if (result !== 'ok') return;
+          clearInterval(snapshotTimer);
+          handle(room, {type:'race_finished', playerId:room.profile.id, raceTime});
+        });
+      } else if (!finished && !room.snapshotPending) {
+        room.snapshotPending = true;
+        send(room, 'update_player', {x, y:.57, z, heading, speed, index}).then(() => { room.snapshotPending = false; });
+      }
     }
 
-    return {bind, frame, leave, get racing() { return racing; }, get carLocked() { return !!(room || entry); }};
+    return {bind, frame, leave, get racing() { return racing; }, get carLocked() { return !!session; }};
   })();
   function material(name) {
     if (!materials[name]) {
@@ -609,12 +728,12 @@
       return [shade,shade*.89,shade*.73];
     });
     sand.repeat.set(58,58);
-    const tracks = [.23,.31,.46,.54,.69,.77];
+    const tireMarks = [.23,.31,.46,.54,.69,.77];
     function tireRubber(u,v) {
       const drift = .014 * Math.sin(v * 2 * Math.PI);
       let rubber = 0;
-      for (const track of tracks) {
-        const offset = (u - track - drift) / .018;
+      for (const mark of tireMarks) {
+        const offset = (u - mark - drift) / .018;
         rubber += Math.exp(-offset * offset);
       }
       return rubber;
@@ -770,7 +889,26 @@
     const bits = new ArrayBuffer(4), integers = new Uint32Array(bits), floats = new Float32Array(bits);
     return (lo,hi) => {seed = (Math.imul(seed,196314165)+907633515)|0;integers[0] = 0x3f800000 | (seed & 0x7fffff);return lo+(hi-lo)*(floats[0]-1);};
   }
-  function buildWorld(ridgeGeometry) {
+  function rebuildWorld() {
+    const geometries = new Set();
+    const sharedMaterials = new Set(Object.values(materials));
+    for (const {mesh,standard} of worldMeshes) {
+      scene.remove(mesh);
+      if (mesh.isInstancedMesh) mesh.dispose();
+      if (mesh.geometry !== ridgeGeometry) geometries.add(mesh.geometry);
+      if (!sharedMaterials.has(standard) && performanceMaterials.has(standard)) {
+        standard.map?.dispose();
+        standard.dispose();
+        performanceMaterials.get(standard).dispose();
+        performanceMaterials.delete(standard);
+      }
+    }
+    for (const geometry of geometries) geometry.dispose();
+    worldMeshes.length = sceneryBatches.length = 0;
+    buildWorld();
+    applyRenderQuality();
+  }
+  function buildWorld() {
     const box = new THREE.BoxGeometry(1,1,1);
     const trunk = new THREE.CylinderGeometry(.27,.58,1,7);
     const foliage = new THREE.LatheGeometry([[.32,-.5],[.5,-.36],[.25,.08],[0,.5]]
@@ -790,13 +928,15 @@
     addWorldMesh(sand);
     // A continuous ribbon avoids coplanar seams between the native road boxes.
     const roadPositions=[],roadNormals=[],roadIndices=[],roadUVs=[];
+    const roadEdge = circuit.offroad + .1, wall = circuit.barrier + 1.3;
+    const startX = point(0).x;
     let previous = point(0), distance = 0;
     for(let i=0;i<=320;i++) {
       const a=i*2*Math.PI/320,p=point(a),t=tangent(a),n=new THREE.Vector3(-t.z,0,t.x);
       distance += p.distanceTo(previous);
       previous = p;
       for(const side of [-1,1]) {
-        roadPositions.push(p.x+n.x*side*12,0,p.z+n.z*side*12);
+        roadPositions.push(p.x+n.x*side*roadEdge,0,p.z+n.z*side*roadEdge);
         roadNormals.push(0,1,0);
         roadUVs.push((side + 1) / 2,distance);
       }
@@ -813,35 +953,36 @@
       const middle=p.clone().add(q).multiplyScalar(.5), t=q.clone().sub(p).normalize(), n=new THREE.Vector3(-t.z,0,t.x);
       const len=p.distanceTo(q), yaw=-Math.atan2(t.z,t.x);
       for (const side of [-1,1]) {
-        for (const [name,offset,height,width,thickness] of [[i%2?'White':'Red',12.4,.02,1.2,.08],['White',11.4,.01,.12,.025],['Concrete',14.5,.6,.65,1.2]]) {
+        for (const [name,offset,height,width,thickness] of [[i%2?'White':'Red',roadEdge+.4,.02,1.2,.08],['White',roadEdge-.6,.01,.12,.025],['Concrete',wall,.6,.65,1.2]]) {
           place(name,[middle.x+n.x*side*offset,height,middle.z+n.z*side*offset],[len+.05,thickness,width],yaw);
         }
-        if (i%4===0) place('Cyan',[middle.x+n.x*side*14.15,1.12,middle.z+n.z*side*14.15],[len,.12,.08],yaw);
+        if (i%4===0) place('Cyan',[middle.x+n.x*side*(wall-.35),1.12,middle.z+n.z*side*(wall-.35)],[len,.12,.08],yaw);
       }
       if (i%3===0) place('White',[middle.x,.01,middle.z],[2.5,.025,.13],yaw);
     }
-    for(let i=0;i<12;i++)for(let j=0;j<2;j++)place((i+j)%2?'CheckerLight':'CheckerDark',[400-11+i*2,.02,j*2],[2,.04,2]);
+    const tileWidth = roadEdge / 6;
+    for(let i=0;i<12;i++)for(let j=0;j<2;j++)place((i+j)%2?'CheckerLight':'CheckerDark',[startX+(i-5.5)*tileWidth,.02,j*2],[tileWidth,.04,2]);
     for(const side of [-1,1]) {
-      const x = 400 + side * 13.9;
+      const x = startX + side * (wall - .6);
       place('Dark',[x,5,0],[1,10,1]);
       place('Concrete',[x,.42,0],[1.45,.84,1.45]);
       place('Roof',[x,5,-.52],[.22,8.7,.08]);
     }
-    place('Dark',[400,9.9,0],[29,2,1.8]);
-    place('Roof',[400,10.95,0],[29.4,.16,2.06]);
-    place('Metal',[400,8.9,0],[28.5,.12,1.85]);
+    place('Dark',[startX,9.9,0],[wall*2,2,1.8]);
+    place('Roof',[startX,10.95,0],[wall*2+.4,.16,2.06]);
+    place('Metal',[startX,8.9,0],[wall*2-.5,.12,1.85]);
     for (let i = -2; i <= 2; i++) {
-      place('Dark',[400+i*.43,8.69,0],[.39,.35,.54]);
-      place('RedGlow',[400+i*.43,8.68,-.28],[.22,.17,.025]);
+      place('Dark',[startX+i*.43,8.69,0],[.39,.35,.54]);
+      place('RedGlow',[startX+i*.43,8.68,-.28],[.22,.17,.025]);
     }
     const random=randomStream(427);
     for(let i=0;i<150;i++) {
-      const a=random(0,2*Math.PI),p=point(a),n=new THREE.Vector3(p.x/400,0,p.z/240).normalize();
+      const a=random(0,2*Math.PI),p=point(a),n=new THREE.Vector3(p.x/circuit.xRadius,0,p.z/circuit.zRadius).normalize();
       p.addScaledVector(n,random(65,220));const h=random(1800,7500);
       place('Rock',[p.x,h*.0035,p.z],[h*.026,h*.014,h*.022],-random(0,2*Math.PI),ridgeGeometry,.79 + .33*grain(i,12));
     }
     for(let i=0;i<350;i++) {
-      const a=random(0,2*Math.PI),p=point(a),n=new THREE.Vector3(p.x/400,0,p.z/240).normalize();
+      const a=random(0,2*Math.PI),p=point(a),n=new THREE.Vector3(p.x/circuit.xRadius,0,p.z/circuit.zRadius).normalize();
       p.addScaledVector(n,i%3===0?-random(24,90):random(21,65));const s=random(.8,1.8);
       const yaw = 2*Math.PI*grain(i,19), crown = .88 + .24*grain(i,20);
       place('Trunk',[p.x,1.64*s,p.z],[.47*s,4*s,.45*s],yaw,trunk,.75 + .28*grain(i,21));
@@ -862,9 +1003,9 @@
         place((i+bay)%3 === 0 ? 'WarmWindow' : 'PitWindow',[p.x+4.09,5.35,p.z+bay*2.08],[.08,1.15,1.94]);
       }
     }
-    for (let i = 0; i < 16; i++) {
-      const a = i*2*Math.PI/16, p = point(a), t = tangent(a);
-      const x = p.x + t.z*13.2, z = p.z - t.x*13.2;
+    for (let i = 0; i < circuit.gates; i++) {
+      const a = i*2*Math.PI/circuit.gates, p = point(a), t = tangent(a);
+      const x = p.x + t.z*circuit.barrier, z = p.z - t.x*circuit.barrier;
       place('Dark',[x,-.3,z],[.94,.2,.94]);
       place('Beacon',[x,.24,z],[1,1,1],0,checkpointCone);
       place('White',[x,.32,z],[1,1,1],0,checkpointCollar);
@@ -907,14 +1048,16 @@
     }
     const signTexture = new THREE.CanvasTexture(context.canvas);
     signTexture.encoding = THREE.sRGBEncoding;
-    const signShape = new THREE.PlaneGeometry(27.8,1.63);
+    const signShape = new THREE.PlaneGeometry((wall-.6)*2,1.63);
     const signMaterial = new THREE.MeshStandardMaterial({map:signTexture,roughness:.87});
     for (const side of [-1,1]) {
       const sign = new THREE.Mesh(signShape,signMaterial);
-      sign.position.set(400,9.89,side*.91);
+      sign.position.set(startX,9.89,side*.91);
       sign.rotation.y = side === -1 ? Math.PI : 0;
       addWorldMesh(sign);
     }
+  }
+  function buildCheckpointMarker() {
     checkpointMarker=new THREE.Group();
     const marker = new THREE.Mesh(new THREE.ConeGeometry(.65,1.5,6),material('Cyan'));
     marker.rotation.z = Math.PI;
@@ -1023,7 +1166,9 @@
     scene.add(sun);scene.add(sun.target);
     const reflections = buildSky();
     buildSurfaceMaterials();
-    buildWorld(terrainRidge(assets[2]));
+    ridgeGeometry = terrainRidge(assets[2]);
+    buildWorld();
+    buildCheckpointMarker();
     buildCar(geometry(assets[0]),geometry(assets[1]),reflections);
     applyRenderQuality();
     window.addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);renderDirty=true;});
@@ -1047,7 +1192,7 @@
     const fov=70+speed/1500+(state.boosting?6:0);camera.fov+=(fov-camera.fov)*(1-Math.exp(-4*delta));camera.updateProjectionMatrix();
     updateSceneryVisibility();
     sun.position.set(car.position.x+sunDirection[0],sunDirection[1],car.position.z+sunDirection[2]);sun.target.position.copy(car.position);
-    const gate=point((state.nextGate%16)*2*Math.PI/16);checkpointMarker.position.copy(gate);checkpointMarker.visible=state.started&&!state.finished;
+    const gate=point((state.nextGate%circuit.gates)*2*Math.PI/circuit.gates);checkpointMarker.position.copy(gate);checkpointMarker.visible=state.started&&!state.finished;
     checkpointMarker.position.y=5+Math.sin(performance.now()*.002)*.4;
     snapCamera=false;
   }
@@ -1057,23 +1202,41 @@
     $('car-name').textContent=names[state.carType];$('lap').innerHTML=`${state.lap} <em>/ 3</em>`;
     $('current-time').textContent=formatTime(state.lapTime);$('best-time').textContent=formatTime(state.bestLap);
     $('boost-fill').style.width=`${state.boost*100}%`;$('rpm-fill').style.width=`${Math.abs(state.speed)%1800/18}%`;
-    $('checkpoint').textContent=`CHECKPOINT ${String(state.nextGate).padStart(2,'0')} / 16`;
+    $('checkpoint').textContent=`CHECKPOINT ${String(state.nextGate).padStart(2,'0')} / ${circuit.gates}`;
     $('offroad').style.display=state.offroad&&state.started&&!state.finished&&!paused?'block':'none';
     const counting=state.started&&!state.finished&&!paused&&state.countdown>0;
     $('countdown').style.display=counting?'block':'none';$('countdown').textContent=Math.ceil(state.countdown);
     const message=performance.now()<transientUntil?transient:state.noticeTime>0?['','NEW PERSONAL BEST','LAP COMPLETE','RECOVERED AT LAST CHECKPOINT'][state.notice]:'';
     $('notice').textContent=message;$('notice').style.display=message?'block':'none';
     if(state.bestLap>0 && state.bestLap!==persistedBest) {
-      persistedBest=state.bestLap;try{localStorage.setItem(bestKey,String(persistedBest));}catch{ /* Storage may be disabled. */ }
+      persistedBest=state.bestLap;try{localStorage.setItem(bestKeys[circuit.id],String(persistedBest));}catch{ /* Storage may be disabled. */ }
     }
     if(state.finished&&panel!=='results') {
       $('result-time').textContent=formatTime(state.raceTime);$('result-best').textContent=formatTime(state.bestLap);showPanel('results');clearInput();
     }
     const canvas=$('minimap'),ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
-    ctx.clearRect(0,0,w,h);ctx.lineWidth=7;ctx.strokeStyle='#586d73';ctx.beginPath();ctx.ellipse(w/2,h/2,175,90,0,0,Math.PI*2);ctx.stroke();
-    for(let i=0;i<16;i++) {const a=i*Math.PI*2/16;ctx.fillStyle='#9eb3b7';ctx.fillRect(w/2+175*Math.cos(a)-2,h/2+90*Math.sin(a)-2,4,4);}
-    const a=(state.nextGate%16)*Math.PI*2/16;ctx.fillStyle='#ffc17e';ctx.fillRect(w/2+175*Math.cos(a)-5,h/2+90*Math.sin(a)-5,10,10);
-    ctx.fillStyle='#83f4d9';ctx.beginPath();ctx.arc(w/2+state.x/40000*175,h/2+state.y/24000*90,6,0,Math.PI*2);ctx.fill();
+    const extent = 1 + Math.abs(circuit.amplitude);
+    const mapX = x => w/2 + x/(circuit.xRadius*extent)*175;
+    const mapY = z => h/2 + z/(circuit.zRadius*extent)*90;
+    ctx.clearRect(0,0,w,h);ctx.lineWidth=7;ctx.strokeStyle='#586d73';ctx.beginPath();
+    if (!circuit.amplitude) ctx.ellipse(w/2,h/2,175,90,0,0,Math.PI*2);
+    else {
+      const start = point(0);
+      ctx.moveTo(mapX(start.x),mapY(start.z));
+      for (let i = 1; i <= 96; i++) {
+        const p = point(i*Math.PI/48);
+        ctx.lineTo(mapX(p.x),mapY(p.z));
+      }
+    }
+    ctx.stroke();
+    for (let i = 0; i < circuit.gates; i++) {
+      const p = point(i*Math.PI*2/circuit.gates);
+      const next = i === state.nextGate%circuit.gates;
+      const size = next ? 10 : 4;
+      ctx.fillStyle = next ? '#ffc17e' : '#9eb3b7';
+      ctx.fillRect(mapX(p.x)-size/2,mapY(p.z)-size/2,size,size);
+    }
+    ctx.fillStyle='#83f4d9';ctx.beginPath();ctx.arc(mapX(state.x/100),mapY(state.y/100),6,0,Math.PI*2);ctx.fill();
   }
   function animate(now) {
     if(!ready)return;
@@ -1118,8 +1281,7 @@
       if(api.vx_verify()!==0)throw new Error('The driving engine failed its integrity check.');
       $('load-status').textContent='Loading original coupe and Sunridge scenery…';
       const assets=await Promise.all(['SM_CoupeBody','SM_CoupeGlass','SM_Ridge'].map(name=>fetchAsset(`./assets/${name}.json`)));
-      let best=0;try{best=Number(localStorage.getItem(bestKey))||0;}catch{ /* Private browsing can disable storage. */ }
-      api.vx_reset(0,best);state=readState();persistedBest=state.bestLap;
+      api.vx_reset(0,readBest(0));state=readState();circuit=readCircuit();persistedBest=state.bestLap;
       buildScene(assets);ready=true;bindInput();selectCar(0);updateScene(0);updateHud();renderer.render(scene,camera);
       $('drive-button').disabled=false;$('drive-button').textContent='ENTER / START YOUR ENGINE';
       $('load-status').textContent='Ready. Choose a car, then start your three-lap race.';

@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "npm run check",
+  "buildCommand": "node scripts/generate-supabase-config.mjs && npm run check",
   "installCommand": "",
   "outputDirectory": "VelocityX_Web"
 }
